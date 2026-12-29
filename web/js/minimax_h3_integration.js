@@ -1758,27 +1758,14 @@ function nodeColorToCss(value) {
         };
     };
     const migrateLegacyOptimizerDefault = settings => {
-        settings = migrateProviderApiKeys(settings);
-        if (!settings || settings.mode === "local") return settings;
-        const provider = String(settings.provider || "").toLowerCase();
-        const model = String(settings.model || "").toLowerCase();
-        const apiUrl = String(settings.api_url || "").replace(/\/$/, "").toLowerCase();
-        const hasKey = !!settings.has_api_key || !!settings.api_key;
-        const legacyDefault = provider === "openai"
-            && model === "gpt-4.1-mini"
-            && (!apiUrl || apiUrl === "https://api.openai.com/v1")
-            && !hasKey;
-        if (!legacyDefault) return settings;
-        return migrateProviderApiKeys({
-            ...settings,
-            mode: "api",
-            provider: "runninghub",
-            api_url: optimizerProviders.runninghub.url,
-            model: optimizerProviders.runninghub.model,
-            protocol: optimizerProviders.runninghub.protocol,
-            api_key: "",
-            has_api_key: false,
-        });
+        if (!settings) return settings;
+        // 云端提供方已移除，历史工作流中的 api 配置一律归一为本地模式。
+        if (settings.mode === "local"
+            && !("provider" in settings)
+            && !("api_url" in settings)
+            && !("api_key" in settings)) return settings;
+        const { provider, api_url, api_key, model, protocol, has_api_key, api_keys, provider_models, runninghub_models, runninghub_overseas_models, ...localSettings } = settings;
+        return { ...localSettings, mode: "local" };
     };
     async function fetchOptimizerJson(path, options = {}, retryEmpty = true) {
         const response = await api.fetchApi(path, options);
@@ -1795,17 +1782,26 @@ function nodeColorToCss(value) {
         return data;
     }
     async function loadOptimizerSettings() {
+        if (!optimizerSettings) {
+            // 页面/工作流恢复时，ComfyUI 会先把默认 widget 值摆上来，本面板的状态是在
+            // onConfigure|onGraphConfigured 的那趟 requestAnimationFrame 里才落到
+            // optimizerSettings。若用户抢在这趟 rAF 之前点 ⚙/✦（实测：会话恢复启动后
+            // 约 2 秒内的第一次点击），这里就会退化成 /config 的“在线 API”默认值。
+            // 因此兜一次：直接读节点自己的状态串（widget 优先，properties 兜底）。
+            try {
+                const rawState = widget(node, "gh_state_json")?.value || node.properties?.[stateKey];
+                const restoredOptimizer = rawState ? JSON.parse(rawState)?.optimizer : null;
+                if (restoredOptimizer) optimizerSettings = restoredOptimizer;
+            } catch {}
+        }
         if (optimizerSettings) {
-            if (!Array.isArray(optimizerSettings.runninghub_models) || !optimizerSettings.runninghub_models.length
-                || !Array.isArray(optimizerSettings.runninghub_overseas_models) || !optimizerSettings.runninghub_overseas_models.length
+            if (!Array.isArray(optimizerSettings.models) || !optimizerSettings.models.length
                 || !Array.isArray(optimizerSettings.mmproj_models) || !optimizerSettings.mmproj_models.length) {
                 try {
                     const defaults = await fetchOptimizerJson(`${OPTIMIZER_ROUTE}/config`, { cache: "no-store" });
                     optimizerSettings = {
                         ...defaults,
                         ...optimizerSettings,
-                        runninghub_models: defaults.runninghub_models || [],
-                        runninghub_overseas_models: defaults.runninghub_overseas_models || [],
                         models: optimizerSettings.models || defaults.models || [],
                         mmproj_models: optimizerSettings.mmproj_models || defaults.mmproj_models || [],
                         missing_dependencies: optimizerSettings.missing_dependencies || defaults.missing_dependencies || [],
@@ -1814,8 +1810,6 @@ function nodeColorToCss(value) {
                     console.warn("MiniMax H3 prompt optimizer settings refresh failed; using saved settings:", error);
                     optimizerSettings = {
                         ...optimizerSettings,
-                        runninghub_models: optimizerSettings.runninghub_models || [],
-                        runninghub_overseas_models: optimizerSettings.runninghub_overseas_models || [],
                         models: optimizerSettings.models || [],
                         mmproj_models: optimizerSettings.mmproj_models || [],
                         missing_dependencies: optimizerSettings.missing_dependencies || [],
@@ -1833,91 +1827,63 @@ function nodeColorToCss(value) {
         refreshOptimizerName(); refreshPromptConnection();
         return optimizerSettings;
     }
+
     function openOptimizerSettings() {
         loadOptimizerSettings().then(current => {
             const overlay = make("div"); overlay.className = "ghh3-opt-overlay";
             const dialog = make("div"); dialog.className = "ghh3-opt-dialog"; overlay.append(dialog);
-            const title = make("div", {}, t("LLM Prompt Optimization Configuration")); title.className = "ghh3-opt-title"; dialog.append(title);
-            const row = (label, control, custom = false) => { const wrap = make("label"); wrap.className = `ghh3-opt-row${custom ? " ghh3-opt-custom" : ""}`; wrap.append(make("span", {}, t(label)), control); dialog.append(wrap); return control; };
-            const mode = row("Optimization mode", make("select")); mode.append(new Option(t("Online API"), "api"), new Option(t("Local vision model"), "local")); mode.value = current.mode || "api";
-            const provider = row("Provider", make("select"));
-            for (const [value, preset] of Object.entries(optimizerProviders)) provider.append(new Option(preset.label, value));
-            provider.value = current.provider || "runninghub";
-            const providerApiKeys = { ...(current.api_keys || {}) };
-            if (current.api_key && !providerApiKeys[current.provider || "runninghub"]) providerApiKeys[current.provider || "runninghub"] = current.api_key;
-            const providerModels = { ...(current.provider_models || {}) };
-            if (current.model && !providerModels[current.provider || "runninghub"]) providerModels[current.provider || "runninghub"] = current.model;
-            const key = row("API key", make("input")); key.type = "password"; key.value = providerApiKeys[provider.value] || "";
-            const readMedia = make("input"); readMedia.type = "checkbox"; readMedia.checked = current.read_media !== false; readMedia.className = "ghh3-opt-check";
-            const language = make("div"); language.className = "ghh3-opt-language";
-            for (const value of ["English", "中文"]) {
-                const label = make("label"); const radio = make("input"); radio.type = "radio"; radio.name = `ghh3-output-language-${node.id}`; radio.value = value; radio.checked = (current.output_language || "中文") === value; label.append(radio, make("span", {}, value)); language.append(label);
-            }
-            const url = row("API URL", make("input"), true);
-            const model = row("Model", make("input"), true);
-            const protocol = row("Protocol", make("select"), true); protocol.append(
-                new Option("OpenAI Chat Completions", "openai"),
-                new Option("OpenAI Responses", "responses"),
-                new Option("Gemini GenerateContent", "gemini"),
-            );
-            const runninghubModelGroup = make("div"); runninghubModelGroup.className = "ghh3-opt-model-row";
-            const runninghubModel = make("select"); runninghubModel.className = "ghh3-opt-model-native"; runninghubModelGroup.append(runninghubModel);
-            const runninghubModelPicker = make("button"); runninghubModelPicker.type = "button"; runninghubModelPicker.className = "ghh3-opt-model-picker"; runninghubModelGroup.append(runninghubModelPicker);
-            const refreshIcon = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4V1L7 6l5 5V7a5 5 0 0 1 4.9 4H20a8 8 0 0 0-2.35-4.65ZM12 17a5 5 0 0 1-4.9-4H4a8 8 0 0 0 8 7v3l5-5-5-5v4Z"/></svg>';
-            const refreshRunninghubModels = make("button"); refreshRunninghubModels.type = "button"; refreshRunninghubModels.className = "ghh3-opt-refresh"; refreshRunninghubModels.innerHTML = refreshIcon; refreshRunninghubModels.title = "刷新 RunningHub 模型"; refreshRunninghubModels.setAttribute("aria-label", "刷新 RunningHub 模型"); runninghubModelGroup.append(refreshRunninghubModels);
-            const runninghubModelMenu = make("div"); runninghubModelMenu.className = "ghh3-opt-model-menu";
-            const runninghubModelSearch = make("input"); runninghubModelSearch.type = "search"; runninghubModelSearch.placeholder = t("Search models"); runninghubModelSearch.className = "ghh3-opt-model-search";
-            const runninghubModelResults = make("div"); runninghubModelResults.className = "ghh3-opt-model-results";
-            runninghubModelMenu.append(runninghubModelSearch, runninghubModelResults); runninghubModelGroup.append(runninghubModelMenu);
-            row("Model", runninghubModelGroup);
-            const runninghubModelsByProvider = {
-                runninghub: [...(current.runninghub_models || [])],
-                runninghub_overseas: [...(current.runninghub_overseas_models || current.runninghub_models || [])],
+        
+            // 标题改为仅本地配置
+            const title = make("div", {}, t("Local Vision Model Configuration")); 
+            title.className = "ghh3-opt-title"; 
+            dialog.append(title);
+
+            const row = (label, control) => { 
+                const wrap = make("label"); 
+                wrap.className = "ghh3-opt-row"; 
+                wrap.append(make("span", {}, t(label)), control); 
+                dialog.append(wrap); 
+                return control; 
             };
-            let runninghubModels = runninghubModelsByProvider[provider.value] || [];
-            const fillRunninghubModels = (models = runninghubModels, preserveValue = runninghubModel.value || current.model || "openai/gpt-5.6-sol") => {
-                runninghubModels = models || [];
-                runninghubModel.replaceChildren(...runninghubModels.map(value => new Option(value, value)));
-                if ([...runninghubModel.options].some(option => option.value === preserveValue)) runninghubModel.value = preserveValue;
-                else if ([...runninghubModel.options].some(option => option.value === "openai/gpt-5.6-sol")) runninghubModel.value = "openai/gpt-5.6-sol";
-                refreshRunninghubModelPicker(); renderRunninghubModels();
-            };
-            for (const value of runninghubModels) runninghubModel.append(new Option(value, value));
-            runninghubModel.value = providerModels[provider.value] || "openai/gpt-5.6-sol";
-            const refreshRunninghubModelPicker = () => { runninghubModelPicker.textContent = runninghubModel.value || ""; };
-            const renderRunninghubModels = () => {
-                const keyword = runninghubModelSearch.value.trim().toLowerCase();
-                const filtered = keyword ? runninghubModels.filter(value => value.toLowerCase().includes(keyword)) : runninghubModels;
-                runninghubModelResults.replaceChildren();
-                if (!filtered.length) {
-                    const empty = make("div", {}, t("No matching models")); empty.className = "ghh3-opt-model-empty"; runninghubModelResults.append(empty); return;
-                }
-                for (const value of filtered) {
-                    const option = make("button", {}, value); option.type = "button"; option.className = "ghh3-opt-model-option";
-                    option.classList.toggle("selected", value === runninghubModel.value);
-                    option.onclick = () => { runninghubModel.value = value; refreshRunninghubModelPicker(); runninghubModelMenu.classList.remove("open"); };
-                    runninghubModelResults.append(option);
-                }
-            };
-            refreshRunninghubModelPicker(); renderRunninghubModels();
-            runninghubModelPicker.onclick = () => {
-                const opening = !runninghubModelMenu.classList.contains("open");
-                runninghubModelMenu.classList.toggle("open", opening);
-                if (opening) { runninghubModelSearch.value = ""; renderRunninghubModels(); requestAnimationFrame(() => runninghubModelSearch.focus()); }
-            };
-            runninghubModelSearch.addEventListener("input", renderRunninghubModels);
+
+            // 强制设置为本地模式，不再提供选择
+            const modeInput = document.createElement("input");
+            modeInput.type = "hidden";
+            modeInput.value = "local";
+        
+            // --- 本地模型选择部分 ---
             const localModelGroup = make("div"); localModelGroup.className = "ghh3-opt-model-row";
             const localModel = make("select"); localModel.className = "ghh3-opt-model-native"; localModelGroup.append(localModel);
+        
             const localModelPicker = make("button"); localModelPicker.type = "button"; localModelPicker.className = "ghh3-opt-model-picker"; localModelGroup.append(localModelPicker);
+        
             const localModelMenu = make("div"); localModelMenu.className = "ghh3-opt-model-menu";
             const localModelSearch = make("input"); localModelSearch.type = "search"; localModelSearch.placeholder = t("Search local models"); localModelSearch.className = "ghh3-opt-model-search";
             const localModelResults = make("div"); localModelResults.className = "ghh3-opt-model-results";
             localModelMenu.append(localModelSearch, localModelResults); localModelGroup.append(localModelMenu);
-            const refreshModels = make("button"); refreshModels.type = "button"; refreshModels.className = "ghh3-opt-refresh"; refreshModels.innerHTML = refreshIcon; refreshModels.title = t("Refresh local models"); refreshModels.setAttribute("aria-label", t("Refresh local models")); localModelGroup.append(refreshModels);
+        
+            const refreshModels = make("button"); 
+            refreshModels.type = "button"; 
+            refreshModels.className = "ghh3-opt-refresh"; 
+            refreshModels.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4V1L7 6l5 5V7a5 5 0 0 1 4.9 4H20a8 8 0 0 0-2.35-4.65ZM12 17a5 5 0 0 1-4.9-4H4a8 8 0 0 0 8 7v3l5-5-5-5v4Z"/></svg>'; 
+            refreshModels.title = t("Refresh local models"); 
+            refreshModels.setAttribute("aria-label", t("Refresh local models")); 
+            localModelGroup.append(refreshModels);
+        
             row("Local model", localModelGroup);
+
+            // mmproj 选择
             const localMmproj = row("Vision model (mmproj)", make("select"));
-            const localDevice = row("Local device", make("select")); localDevice.append(new Option("Auto", "auto"), new Option("GPU", "cuda"), new Option("CPU", "cpu")); localDevice.value = current.local_device || "cuda";
+        
+            // 设备选择
+            const localDevice = row("Local device", make("select")); 
+            localDevice.append(new Option("Auto", "auto"), new Option("GPU", "cuda"), new Option("CPU", "cpu")); 
+            localDevice.value = current.local_device || "cuda";
+
+            // 依赖状态显示
             const dependencyStatus = make("div"); dependencyStatus.className = "ghh3-opt-dependencies"; dialog.append(dependencyStatus);
+
+            // 最大 Token
             const maxTokens = row("Maximum output tokens", make("input"));
             maxTokens.type = "number"; maxTokens.min = "512"; maxTokens.max = "8192"; maxTokens.step = "512";
             maxTokens.value = String(Math.max(512, Math.min(8192, Number(current.max_tokens) || 4096)));
@@ -1926,16 +1892,32 @@ function nodeColorToCss(value) {
                 maxTokens.value = String(Math.max(512, Math.min(8192, Number.isFinite(value) ? value : 4096)));
             };
             maxTokens.addEventListener("change", normalizeMaxTokens);
+
+            // 输出语言
+            const language = make("div"); language.className = "ghh3-opt-language";
+            for (const value of ["English", "中文"]) {
+                const label = make("label"); const radio = make("input"); radio.type = "radio"; radio.name = `ghh3-output-language-${node.id}`; radio.value = value; radio.checked = (current.output_language || "中文") === value; label.append(radio, make("span", {}, value)); language.append(label);
+            }
             row("Output language", language);
+
+            // 复选框选项
             const checkboxRows = make("div"); checkboxRows.className = "ghh3-opt-checks";
             const checkboxRow = (label, control) => { const wrap = make("label"); wrap.className = "ghh3-opt-row"; wrap.append(make("span", {}, t(label)), control); checkboxRows.append(wrap); };
+        
+            const readMedia = make("input"); readMedia.type = "checkbox"; readMedia.checked = current.read_media !== false; readMedia.className = "ghh3-opt-check";
             checkboxRow("Read visual references", readMedia);
-            const autoOptimize = make("input"); autoOptimize.type = "checkbox"; autoOptimize.checked = !!current.auto_optimize; autoOptimize.className = "ghh3-opt-check"; checkboxRow("Automatic optimization before run", autoOptimize);
+        
+            const autoOptimize = make("input"); autoOptimize.type = "checkbox"; autoOptimize.checked = !!current.auto_optimize; autoOptimize.className = "ghh3-opt-check"; 
+            checkboxRow("Automatic optimization before run", autoOptimize);
+        
             dialog.append(checkboxRows);
+
+            // 模型数据加载逻辑
             let localModels = current.models || [];
             let mmprojModels = current.mmproj_models || [];
             let mmprojManuallySelected = !!current.local_mmproj;
             const selectedLocalModel = () => localModels.find(item => item.relative_path === localModel.value);
+
             const fillMmprojModels = (models = mmprojModels, preserveValue = localMmproj.value || current.local_mmproj || "") => {
                 mmprojModels = models || [];
                 localMmproj.replaceChildren();
@@ -1943,17 +1925,20 @@ function nodeColorToCss(value) {
                 mmprojModels.forEach(item => localMmproj.append(new Option(item.name, item.relative_path)));
                 if ([...localMmproj.options].some(option => option.value === preserveValue)) localMmproj.value = preserveValue;
             };
+
             const autoSelectMmproj = () => {
                 const selected = selectedLocalModel();
                 if (selected?.format !== "gguf") { localMmproj.value = ""; return; }
                 const best = selected.mmproj_candidates?.find(value => mmprojModels.some(item => item.relative_path === value));
                 localMmproj.value = best || "";
             };
+
             const refreshModelPicker = () => {
                 const selected = selectedLocalModel();
                 localModelPicker.textContent = selected?.name || t("No compatible local vision models found");
             };
-            const renderModelResults = () => {
+
+             const renderModelResults = () => {
                 const keyword = localModelSearch.value.trim().toLowerCase();
                 const filtered = keyword
                     ? localModels.filter(item => `${item.name} ${item.relative_path}`.toLowerCase().includes(keyword))
@@ -1969,6 +1954,7 @@ function nodeColorToCss(value) {
                     localModelResults.append(option);
                 }
             };
+
             const fillModels = (models = localModels, preserveValue = localModel.value || current.local_model || "") => {
                 localModels = models || [];
                 localModel.replaceChildren();
@@ -1977,11 +1963,14 @@ function nodeColorToCss(value) {
                 if (!localModel.options.length) localModel.append(new Option(t("No compatible local vision models found"), ""));
                 refreshModelPicker(); renderModelResults();
             };
+
             const showDependencies = missing => { dependencyStatus.textContent = missing?.length ? `${t("Missing local model dependencies")}: ${missing.join(", ")}` : ""; };
+
             fillMmprojModels(current.mmproj_models);
             fillModels(current.models);
             if (!localMmproj.value) autoSelectMmproj();
             showDependencies(current.missing_dependencies);
+
             localModelPicker.onclick = () => {
                 const opening = !localModelMenu.classList.contains("open");
                 localModelMenu.classList.toggle("open", opening);
@@ -1989,28 +1978,18 @@ function nodeColorToCss(value) {
             };
             localModelSearch.addEventListener("input", renderModelResults);
             localMmproj.addEventListener("change", () => { mmprojManuallySelected = !!localMmproj.value; });
+
             dialog.addEventListener("pointerdown", event => {
                 if (!localModelGroup.contains(event.target)) localModelMenu.classList.remove("open");
-                if (!runninghubModelGroup.contains(event.target)) runninghubModelMenu.classList.remove("open");
             });
+
             const withRefreshState = async (button, action) => {
                 if (button.disabled) return;
                 button.disabled = true; button.classList.add("loading");
                 try { await action(); }
                 finally { button.classList.remove("loading"); button.disabled = false; }
             };
-            refreshRunninghubModels.onclick = () => withRefreshState(refreshRunninghubModels, async () => {
-                const selectedProvider = provider.value === "runninghub_overseas" ? "runninghub_overseas" : "runninghub";
-                const data = await fetchOptimizerJson(`${OPTIMIZER_ROUTE}/runninghub-models?provider=${encodeURIComponent(selectedProvider)}`, { cache: "no-store" });
-                const refreshed = selectedProvider === "runninghub_overseas" ? data.runninghub_overseas_models : data.runninghub_models;
-                runninghubModelsByProvider[selectedProvider] = [...(refreshed || [])];
-                fillRunninghubModels(runninghubModelsByProvider[selectedProvider]);
-                optimizerSettings = {
-                    ...(optimizerSettings || current),
-                    runninghub_models: [...runninghubModelsByProvider.runninghub],
-                    runninghub_overseas_models: [...runninghubModelsByProvider.runninghub_overseas],
-                };
-            }).catch(error => alert(error.message));
+
             refreshModels.onclick = () => withRefreshState(refreshModels, async () => {
                 const data = await fetchOptimizerJson(`${OPTIMIZER_ROUTE}/models`, { cache: "no-store" });
                 const previousModel = localModel.value;
@@ -2027,59 +2006,52 @@ function nodeColorToCss(value) {
                 };
                 sync(); showDependencies(data.missing_dependencies);
             }).catch(error => alert(error.message));
+
             if (!current.models) refreshModels.click();
+
             const sync = () => {
-                const custom = provider.value === "custom";
-                const runninghub = provider.value === "runninghub" || provider.value === "runninghub_overseas";
-                dialog.classList.toggle("custom", custom);
-                const local = mode.value === "local";
-                dialog.classList.toggle("local", local);
-                [provider, key, url, model, protocol].forEach(control => control.closest("label")?.classList.toggle("ghh3-opt-hidden", local));
-                runninghubModel.closest("label")?.classList.toggle("ghh3-opt-hidden", local || !runninghub);
-                model.closest("label")?.classList.toggle("ghh3-opt-hidden", local || !custom);
-                url.closest("label")?.classList.toggle("ghh3-opt-hidden", local || !custom);
-                protocol.closest("label")?.classList.toggle("ghh3-opt-hidden", local || !custom);
-                [localModel, localDevice, refreshModels].forEach(control => (control.closest("label") || control).classList.toggle("ghh3-opt-hidden", !local));
+                // 本地模式下隐藏不需要的控件（目前已全部移除，此处留空即可）
                 const gguf = selectedLocalModel()?.format === "gguf";
-                localMmproj.closest("label")?.classList.toggle("ghh3-opt-hidden", !local || !gguf);
-                dependencyStatus.classList.toggle("ghh3-opt-hidden", !local || !dependencyStatus.textContent);
-                const preset = optimizerProviders[provider.value];
-                if (!custom) { url.value = preset.url; model.value = preset.model; protocol.value = preset.protocol; }
+                localMmproj.closest("label")?.classList.toggle("ghh3-opt-hidden", !gguf);
+                dependencyStatus.classList.toggle("ghh3-opt-hidden", !dependencyStatus.textContent);
             };
-            url.value = current.api_url || ""; model.value = current.model || ""; protocol.value = current.protocol || "openai";
-            provider.addEventListener("change", () => {
-                const previousProvider = provider.dataset.previousValue || current.provider || "runninghub";
-                providerApiKeys[previousProvider] = key.value;
-                if (previousProvider === "runninghub" || previousProvider === "runninghub_overseas") {
-                    providerModels[previousProvider] = runninghubModel.value;
-                }
-                key.value = providerApiKeys[provider.value] || "";
-                provider.dataset.previousValue = provider.value;
-                if (provider.value === "runninghub" || provider.value === "runninghub_overseas") {
-                    const preserve = providerModels[provider.value] || optimizerProviders[provider.value].model;
-                    fillRunninghubModels(runninghubModelsByProvider[provider.value] || [], preserve);
-                }
-                sync();
-            }); mode.addEventListener("change", sync); sync();
-            provider.dataset.previousValue = provider.value;
+        
+            sync();
+
             const actions = make("div"); actions.className = "ghh3-opt-actions";
             const cancel = make("button", {}, t("Cancel")); const save = make("button", {}, t("Save")); actions.append(cancel, save); dialog.append(actions);
-            const close = () => overlay.remove(); cancel.onclick = close; overlay.addEventListener("pointerdown", event => { if (event.target === overlay) close(); });
+        
+            const close = () => overlay.remove(); 
+            cancel.onclick = close; 
+            overlay.addEventListener("pointerdown", event => { if (event.target === overlay) close(); });
+        
             save.onclick = async () => {
                 const outputLanguage = language.querySelector("input:checked")?.value || "中文";
-                const preset = optimizerProviders[provider.value];
-                const selectedModel = (provider.value === "runninghub" || provider.value === "runninghub_overseas") ? runninghubModel.value : model.value;
-                providerApiKeys[provider.value] = key.value;
-                providerModels[provider.value] = selectedModel;
                 normalizeMaxTokens();
-                const body = { mode: mode.value, provider: provider.value, api_url: provider.value === "custom" ? url.value : preset?.url || url.value, model: selectedModel, protocol: provider.value === "custom" ? protocol.value : preset?.protocol || protocol.value, read_media: readMedia.checked, output_language: outputLanguage, local_model: localModel.value, local_mmproj: localMmproj.value, local_device: localDevice.value, max_tokens: Number(maxTokens.value), auto_optimize: autoOptimize.checked, api_keys: { ...providerApiKeys }, provider_models: { ...providerModels } };
-                body.api_key = key.value;
-                body.has_api_key = !!key.value;
-                optimizerSettings = body; refreshOptimizerName(); refreshPromptConnection(); persistState(); close();
+            
+                // 构造仅包含本地配置的 body
+                const body = { 
+                    mode: "local", 
+                    read_media: readMedia.checked, 
+                    output_language: outputLanguage, 
+                    local_model: localModel.value, 
+                    local_mmproj: localMmproj.value, 
+                    local_device: localDevice.value, 
+                    max_tokens: Number(maxTokens.value), 
+                    auto_optimize: autoOptimize.checked 
+                };
+            
+                optimizerSettings = body; 
+                refreshOptimizerName(); 
+                refreshPromptConnection(); 
+                persistState(); 
+                close();
             };
+        
             document.body.append(overlay);
         }).catch(error => alert(error.message));
     }
+
     function showOptimizerConfigPrompt() {
         const overlay = make("div"); overlay.className = "ghh3-opt-overlay";
         const dialog = make("div"); dialog.className = "ghh3-opt-dialog"; overlay.append(dialog);
