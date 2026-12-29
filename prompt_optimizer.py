@@ -5,31 +5,20 @@ import base64
 from difflib import SequenceMatcher
 import gc
 import json
-import os
 import platform
 from pathlib import Path
 import re
-import shutil
+import struct
 import sys
-import tempfile
 import threading
-import urllib.error
-import urllib.parse
 import urllib.request
 
-import aiohttp
 from aiohttp import web
-import folder_paths
 from server import PromptServer
 
 
 DEFAULT_CONFIG = {
-    "mode": "api",
-    "provider": "runninghub",
-    "api_url": "https://www.runninghub.cn/openapi/v2",
-    "api_key": "",
-    "model": "openai/gpt-5.6-sol",
-    "protocol": "runninghub",
+    "mode": "local",
     "read_media": True,
     "output_language": "中文",
     "local_model": "",
@@ -38,68 +27,9 @@ DEFAULT_CONFIG = {
     "max_tokens": 4096,
     "auto_optimize": False,
 }
-PROVIDERS = {
-    "openai": ("https://api.openai.com/v1", "gpt-4.1-mini", "openai"),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", "gemini"),
-    "openrouter": ("https://openrouter.ai/api/v1", "google/gemini-2.5-flash", "openai"),
-    "dashscope": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-vl-max", "openai"),
-    "siliconflow": ("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-VL-72B-Instruct", "openai"),
-    "runninghub": ("https://www.runninghub.cn/openapi/v2", "openai/gpt-5.6-sol", "runninghub"),
-    "runninghub_overseas": ("https://www.runninghub.ai/openapi/v2", "openai/gpt-5.6-sol", "runninghub"),
-}
-RUNNINGHUB_APP_ID = "2089252473927196673"
-RUNNINGHUB_OVERSEAS_APP_ID = "2090668262521675778"
-RUNNINGHUB_APP_NODES = {
-    "runninghub": {
-        "video": "11",
-        "images": ("2", "12", "13", "14", "15", "16", "17", "18"),
-        "model": "1",
-        "system_prompt": "9",
-        "user_prompt": "10",
-        "max_tokens": "19",
-    },
-    "runninghub_overseas": {
-        "video": "11",
-        "images": ("20", "12", "13", "14", "15", "16", "17", "18"),
-        "model": "1",
-        "system_prompt": "10",
-        "user_prompt": "9",
-        "max_tokens": "21",
-    },
-}
-RUNNINGHUB_MODELS = (
-    "openai/gpt-5.6-sol", "openai/gpt-5.6-sol-saver", "openai/gpt-5.6-terra",
-    "openai/gpt-5.6-terra-saver", "openai/gpt-5.5", "openai/gpt-5.5-saver",
-    "openai/gpt-5.6-luna", "openai/gpt-5.6-luna-saver", "google/gemini-3.1-flash-lite-preview",
-    "google/gemini-3.5-flash", "openai/gpt-5.5-pro", "anthropic/claude-fable-5",
-    "openai/gpt-5.4-pro", "anthropic/claude-opus-5", "anthropic/claude-opus-4.8",
-    "anthropic/claude-opus-4.7", "glm-5.2", "anthropic/claude-opus-4.6", "openai/gpt-5.4",
-    "openai/gpt-5.3-codex", "glm-5.1", "glm-5-turbo", "qwen/qwen3.8-max",
-    "anthropic/claude-sonnet-4.6", "glm-5", "anthropic/claude-sonnet-5",
-    "qwen/qwen3.7-max", "glm-5v-turbo", "qwen/qwen3.7-plus", "deepseek/deepseek-v4-pro",
-    "xai/grok-4.6", "xai/grok-4.5", "xai/grok-4.3", "qwen/qwen3.6-plus",
-    "google/gemini-3.1-pro-preview", "bytedance/doubao-seed-evolving",
-    "bytedance/doubao-seed-2.1-pro", "anthropic/claude-sonnet-4.5",
-    "bytedance/doubao-seed-2.1-turbo", "anthropic/claude-opus-4.5",
-    "bytedance/doubao-seed-2.0-pro", "bytedance/doubao-seed-2.0-code",
-    "deepseek/deepseek-v4-flash", "qwen/qwen3.6-flash", "openai/gpt-5.4-mini",
-    "openai/gpt-5.4-nano", "google/gemini-3-flash-preview", "google/gemini-2.5-flash",
-    "bytedance/doubao-seed-2.0-lite", "bytedance/doubao-seed-2.0-mini",
-    "minimax/minimax-m2.7", "anthropic/claude-haiku-4.5", "qwen/qwen3.6-max-preview",
-    "anthropic/claude-haiku-4.5-saver", "anthropic/claude-opus-4.6-saver",
-    "anthropic/claude-opus-4.7-saver", "anthropic/claude-opus-4.8-saver",
-    "anthropic/claude-sonnet-4.6-saver", "google/gemini-2.5-pro",
-    "google/gemini-3.5-flash-lite", "google/gemini-3.6-flash",
-)
-RUNNINGHUB_DETAIL_URL = f"https://www.runninghub.cn/call-api/api-detail/{RUNNINGHUB_APP_ID}?apiType=4"
-RUNNINGHUB_OVERSEAS_DETAIL_URL = f"https://www.runninghub.ai/zh-cn/call-api/api-detail/{RUNNINGHUB_OVERSEAS_APP_ID}?apiType=4"
-_RUNNINGHUB_MODELS_CACHE: tuple[str, ...] = RUNNINGHUB_MODELS
-_RUNNINGHUB_OVERSEAS_MODELS_CACHE: tuple[str, ...] = RUNNINGHUB_MODELS
-_RUNNINGHUB_MODELS_LOCK = asyncio.Lock()
 _ROUTES_REGISTERED = False
 _ACTIVE_REQUESTS: dict[str, asyncio.Task] = {}
 _ACTIVE_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_ACTIVE_RH_TASKS: dict[str, tuple[str, str, str]] = {}
 _ASYNC_OPTIMIZER_JOBS: dict[str, asyncio.Task] = {}
 _GGUF_LOCK = threading.RLock()
 _GGUF_MODEL = None
@@ -168,7 +98,10 @@ _GGUF_PRECISION_SUFFIX = re.compile(
 def _gguf_identity(name: str, *, projector: bool = False) -> str:
     stem = Path(name).stem
     if projector:
-        stem = re.sub(r"^(?:mmproj|mm-projector|projector)[-_. ]*", "", stem, flags=re.IGNORECASE)
+        # The projector marker can be a prefix ("mmproj-Qwen-Image-f16") or an
+        # infix ("gemma-4-mmproj-F16"), so strip every occurrence before
+        # comparing the projector identity against the main model identity.
+        stem = re.sub(r"[-_. ]?(?:mmproj|mm-projector|projector)[-_. ]?", "-", stem, flags=re.IGNORECASE)
     stem = _GGUF_PRECISION_SUFFIX.sub("", stem)
     return re.sub(r"[^a-z0-9]+", "", stem.lower())
 
@@ -224,7 +157,139 @@ def _gguf_handler_name(path: Path) -> str | None:
         return "qwen35"
     if "qwen3-vl" in name or "qwen3vl" in name:
         return "qwen3vl"
+    if "gemma4" in name or re.search(r"gemma[-_. ]?4", name):
+        return "gemma4"
+    if "gemma3" in name or re.search(r"gemma[-_. ]?3", name):
+        return "gemma3"
+    if re.search(r"muse[-_. ]?glimmer", name):
+        return "muse_glimmer"
     return None
+
+
+def _gguf_metadata(path: Path) -> dict:
+    """Read GGUF key/value metadata only, without loading tensors."""
+    formats = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+    with path.open("rb") as stream:
+        if stream.read(4) != b"GGUF":
+            return {}
+        version, = struct.unpack("<I", stream.read(4))
+        _tensor_count, kv_count = struct.unpack("<QQ", stream.read(16))
+        if version not in (2, 3):
+            return {}
+
+        def read_string() -> str:
+            length, = struct.unpack("<Q", stream.read(8))
+            return stream.read(length).decode("utf-8", "replace")
+
+        def read_value(value_type: int):
+            if value_type == 8:
+                return read_string()
+            if value_type == 9:
+                element_type, = struct.unpack("<I", stream.read(4))
+                count, = struct.unpack("<Q", stream.read(8))
+                return [read_value(element_type) for _ in range(count)]
+            fmt = formats.get(value_type)
+            if fmt is None:
+                raise ValueError(f"unsupported GGUF value type {value_type}")
+            return struct.unpack("<" + fmt, stream.read(struct.calcsize("<" + fmt)))[0]
+
+        result = {}
+        for _ in range(kv_count):
+            key = read_string()
+            value_type, = struct.unpack("<I", stream.read(4))
+            result[key] = read_value(value_type)
+        return result
+
+
+def _muse_glimmer_gguf_path() -> Path | None:
+    for root in _llm_roots():
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.gguf"), key=lambda item: str(item).lower()):
+            if not _is_mmproj(path) and re.search(r"muse[-_. ]?glimmer", path.name, re.IGNORECASE):
+                return path
+    return None
+
+
+def _muse_glimmer_handler(mmproj_path: str, verbose: bool = False, reasoning_effort: str = "low"):
+    """Build a chat handler for Muse Glimmer 1.5 30B GGUF.
+
+    llama-cpp-python has no dedicated Muse Glimmer handler, but the GGUF ships
+    its own ``tokenizer.chat_template``. ``GenericMTMDChatHandler`` renders that
+    template and converts media placeholders into MTMD markers; the Muse
+    template emits ``<|patch|>`` for images, so register it as a known tag.
+
+    The template defaults to reasoning_effort="xhigh" (512 thinking tokens)
+    and rejects "none"; "low" (8 tokens) avoids long thought traces that would
+    consume the whole max_tokens budget while staying valid for the template.
+    """
+    from llama_cpp.llama_multimodal import GenericMTMDChatHandler
+
+    template = None
+    main_gguf = _muse_glimmer_gguf_path()
+    if main_gguf is not None:
+        try:
+            template = _gguf_metadata(main_gguf).get("tokenizer.chat_template")
+        except Exception:
+            template = None
+
+    class MuseGlimmerChatHandler(GenericMTMDChatHandler):
+        KNOWN_MEDIA_TAGS = [*GenericMTMDChatHandler.KNOWN_MEDIA_TAGS, "<|patch|>"]
+
+        def _change_chat_template(self, new_template: str):
+            import jinja2
+            from jinja2.sandbox import ImmutableSandboxedEnvironment
+            from llama_cpp.llama_chat_format import Jinja2ChatFormatter
+
+            # Muse Glimmer's embedded template uses {% generation %},
+            # raise_exception(), strftime_now() and unescaped tojson; match
+            # llama-cpp-python's own HuggingFace chat-template environment.
+            environment = ImmutableSandboxedEnvironment(
+                loader=jinja2.BaseLoader(),
+                trim_blocks=True,
+                lstrip_blocks=True,
+                extensions=[Jinja2ChatFormatter.IgnoreGenerationTags, jinja2.ext.loopcontrols],
+            )
+            environment.filters["tojson"] = Jinja2ChatFormatter.tojson
+            environment.globals["raise_exception"] = Jinja2ChatFormatter.raise_exception
+            environment.globals["strftime_now"] = Jinja2ChatFormatter.strftime_now
+            self.chat_template = environment.from_string(new_template)
+
+    handler = MuseGlimmerChatHandler(
+        chat_format=template,
+        mmproj_path=mmproj_path,
+        verbose=verbose,
+        extra_template_arguments={"reasoning_effort": reasoning_effort},
+    )
+    if template is None:
+        # Let GenericMTMDChatHandler resolve the embedded template from the Llama instance.
+        handler.chat_format = None
+        handler._template_initialized = False
+    return handler
+
+
+def _clean_muse_glimmer_output(text: str) -> str:
+    """Strip Muse Glimmer control tokens and any internal self-reasoning turn."""
+    value = str(text or "")
+    user_marker = "<|start|>assistant to=user<|message|>"
+    if user_marker in value:
+        value = value.rsplit(user_marker, 1)[1]
+    return re.sub(r"<\|[^|>]*\|>", "", value).strip()
+
+
+# GGUF handler key -> (chat handler class or factory, projector keyword, extra kwargs).
+# The projector keyword differs per handler: the Qwen handlers take the legacy
+# `clip_model_path` alias, the MTMD-based Gemma/Muse handlers take `mmproj_path`.
+# `enable_thinking` must stay off on Gemma 3 and on the thinking-capable Gemma 4
+# checkpoints, otherwise the model spends the answer inside its thought channel.
+# Muse Glimmer 1.5 30B uses its embedded chat template via a factory handler.
+_GGUF_HANDLERS: dict[str, tuple[object, str, dict]] = {
+    "qwen35": ("Qwen35ChatHandler", "clip_model_path", {"enable_thinking": False}),
+    "qwen3vl": ("Qwen3VLChatHandler", "clip_model_path", {"force_reasoning": False}),
+    "gemma3": ("Gemma3ChatHandler", "mmproj_path", {}),
+    "gemma4": ("Gemma4ChatHandler", "mmproj_path", {"enable_thinking": False}),
+    "muse_glimmer": (_muse_glimmer_handler, "mmproj_path", {}),
+}
 
 
 def _model_records(paths: list[tuple[Path, Path]]) -> list[tuple[Path, Path, str]]:
@@ -298,33 +363,14 @@ def _find_visual_model(selected: str) -> dict | None:
 def _normalize_config(data: dict | None) -> dict:
     current = DEFAULT_CONFIG
     data = data if isinstance(data, dict) else {}
-    provider = str(data.get("provider") or current["provider"]).lower()
-    preset = PROVIDERS.get(provider)
-    api_keys = data.get("api_keys") if isinstance(data.get("api_keys"), dict) else {}
-    # RunningHub CN and overseas accounts use different API keys. Prefer the
-    # key saved for the selected provider so a stale generic api_key cannot be
-    # sent to the other region after switching platforms or restoring a
-    # workflow. Keep the legacy api_key fallback for older saved workflows.
-    provider_api_key = api_keys.get(provider)
-    api_key = provider_api_key if provider_api_key is not None else (
-        data.get("api_key") if "api_key" in data else current["api_key"]
-    )
-    provider_models = data.get("provider_models") if isinstance(data.get("provider_models"), dict) else {}
-    provider_model = provider_models.get(provider)
     try:
         max_tokens = int(data.get("max_tokens", current.get("max_tokens", 4096)))
     except (TypeError, ValueError):
         max_tokens = 4096
     max_tokens = max(512, min(8192, max_tokens))
-    config = {
-        "mode": "local" if str(data.get("mode") or current.get("mode") or "api").lower() == "local" else "api",
-        "provider": provider,
-        "api_url": str(data.get("api_url") or (preset[0] if preset else current["api_url"])).strip(),
-        "api_key": str(api_key or ""),
-        "api_keys": {str(key): str(value or "") for key, value in api_keys.items()},
-        "model": str(provider_model or data.get("model") or (preset[1] if preset else current["model"])).strip(),
-        "provider_models": {str(key): str(value or "") for key, value in provider_models.items()},
-        "protocol": str(data.get("protocol") or (preset[2] if preset else current["protocol"])).lower(),
+    return {
+        # 云端 provider 已移除；无论历史配置如何，优化器始终走本地模型。
+        "mode": "local",
         "read_media": bool(data.get("read_media", current["read_media"])),
         "output_language": "中文" if str(data.get("output_language") or current.get("output_language") or "中文").lower() in {"中文", "chinese", "zh"} else "English",
         "local_model": str(data.get("local_model") or current.get("local_model") or "").strip(),
@@ -333,178 +379,10 @@ def _normalize_config(data: dict | None) -> dict:
         "max_tokens": max_tokens,
         "auto_optimize": bool(data.get("auto_optimize", current.get("auto_optimize", False))),
     }
-    return config
 
 
 def _public_config(config: dict) -> dict:
-    return {
-        **config,
-        "api_key": "",
-        "has_api_key": bool(config.get("api_key")),
-        "runninghub_models": list(_RUNNINGHUB_MODELS_CACHE),
-        "runninghub_overseas_models": list(_RUNNINGHUB_OVERSEAS_MODELS_CACHE),
-    }
-
-
-def _runninghub_models_from_page(html: str) -> tuple[str, ...]:
-    """Extract node 1 model choices from the public RunningHub Nuxt payload."""
-    match = re.search(
-        r'<script[^>]+id=["\']__NUXT_DATA__["\'][^>]*>([\s\S]*?)</script>',
-        html,
-        flags=re.IGNORECASE,
-    )
-    if not match:
-        return ()
-    try:
-        payload = json.loads(match.group(1))
-    except (TypeError, ValueError):
-        return ()
-    candidates = []
-    for value in payload if isinstance(payload, list) else ():
-        if not isinstance(value, str) or not value.startswith("[["):
-            continue
-        try:
-            field_data = json.loads(value)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(field_data, list) or not field_data or not isinstance(field_data[0], list):
-            continue
-        models = [str(item).strip() for item in field_data[0] if isinstance(item, str) and str(item).strip()]
-        if len(models) >= 5 and sum("/" in item for item in models) >= 3:
-            candidates.append(models)
-    if not candidates:
-        return ()
-    return tuple(dict.fromkeys(max(candidates, key=len)))
-
-
-async def _refresh_runninghub_models(provider: str = "runninghub") -> tuple[str, ...]:
-    global _RUNNINGHUB_MODELS_CACHE, _RUNNINGHUB_OVERSEAS_MODELS_CACHE
-    overseas = provider == "runninghub_overseas"
-    detail_url = RUNNINGHUB_OVERSEAS_DETAIL_URL if overseas else RUNNINGHUB_DETAIL_URL
-    async with _RUNNINGHUB_MODELS_LOCK:
-        timeout = aiohttp.ClientTimeout(total=15)
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            async with session.get(detail_url) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"RunningHub model list returned HTTP {response.status}")
-                models = _runninghub_models_from_page(await response.text())
-                if not models:
-                    raise RuntimeError("RunningHub model list was not found in the application detail")
-                if overseas:
-                    _RUNNINGHUB_OVERSEAS_MODELS_CACHE = models
-                else:
-                    _RUNNINGHUB_MODELS_CACHE = models
-                return models
-
-
-def _resolve_input_file(name: str) -> Path:
-    value = str(name or "").strip()
-    if not value:
-        raise ValueError("参考素材文件名为空")
-    annotated = folder_paths.get_annotated_filepath(value)
-    if annotated and os.path.isfile(annotated):
-        return Path(annotated)
-    path = Path(folder_paths.get_input_directory()) / value
-    if path.is_file():
-        return path
-    raise FileNotFoundError(f"找不到参考素材: {value}")
-
-
-def _ffmpeg_path() -> str:
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception as error:
-        raise RuntimeError("RunningHub 视频预处理需要 FFmpeg，但当前 ComfyUI 环境未找到 FFmpeg") from error
-
-
-async def _runninghub_video(source_name: str, duration: float, output_path: Path) -> None:
-    source = _resolve_input_file(source_name)
-    limit = max(0.1, float(duration or 5))
-    # fps=1 chooses one frame for every source second without changing source
-    # playback speed. Audio is trimmed at the same point and copied at normal speed.
-    command = [
-        _ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
-        "-i", str(source), "-t", f"{limit:.3f}",
-        "-vf", "fps=1:start_time=0:round=down,scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2",
-        "-r", "1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest", str(output_path),
-    ]
-    process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
-    _stdout, stderr = await process.communicate()
-    if process.returncode:
-        raise RuntimeError("RunningHub 参考视频预处理失败: " + stderr.decode("utf-8", "replace")[-1000:])
-
-
-async def _runninghub_upload(session: aiohttp.ClientSession, api_key: str, *, path: Path | None = None,
-                             data_url: str | None = None, filename: str = "reference.jpg",
-                             api_base: str = "https://www.runninghub.cn/openapi/v2") -> str:
-    form = aiohttp.FormData()
-    if path is not None:
-        form.add_field("file", path.read_bytes(), filename=path.name, content_type="video/mp4")
-    else:
-        try:
-            header, encoded = str(data_url or "").split(",", 1)
-            mime = header.split(";", 1)[0].split(":", 1)[1]
-            form.add_field("file", base64.b64decode(encoded), filename=filename, content_type=mime)
-        except Exception as error:
-            raise ValueError("RunningHub 参考图片数据无效") from error
-    async with session.post(
-        f"{api_base}/media/upload/binary",
-        headers={"Authorization": f"Bearer {api_key}"}, data=form,
-    ) as response:
-        body = await response.text()
-        if response.status >= 400:
-            raise RuntimeError(f"RunningHub 素材上传失败 ({response.status}): {body[:1000]}")
-        data = json.loads(body)
-    if data.get("code") not in (0, "0", None):
-        raise RuntimeError(f"RunningHub 素材上传失败: {data.get('message') or data.get('msg') or data}")
-    result = data.get("data") or {}
-    value = result.get("fileName") or result.get("download_url")
-    if not value:
-        raise RuntimeError("RunningHub 素材上传响应缺少 fileName")
-    return str(value)
-
-
-async def _runninghub_cancel(api_key: str, task_id: str, host: str = "https://www.runninghub.cn") -> None:
-    if not api_key or not task_id:
-        return
-    timeout = aiohttp.ClientTimeout(total=20)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            f"{host}/task/openapi/cancel",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"apiKey": api_key, "taskId": task_id},
-        ) as response:
-            await response.read()
-
-
-async def _runninghub_result_text(session: aiohttp.ClientSession, results: list) -> str:
-    for item in results:
-        if isinstance(item, dict) and str(item.get("text") or "").strip():
-            return str(item["text"]).strip()
-    for item in results:
-        if not isinstance(item, dict):
-            continue
-        output_type = str(item.get("outputType") or item.get("fileType") or "").lower().lstrip(".")
-        url = item.get("url") or item.get("fileUrl")
-        if output_type not in {"txt", "text"} or not url:
-            continue
-        async with session.get(str(url)) as response:
-            body = await response.read()
-            if response.status >= 400:
-                raise RuntimeError(f"RunningHub TXT 结果下载失败 ({response.status})")
-        for encoding in ("utf-8-sig", "utf-8", "gb18030"):
-            try:
-                return body.decode(encoding).strip()
-            except UnicodeDecodeError:
-                continue
-    raise RuntimeError("RunningHub 返回结果中没有文本或 TXT 文件")
+    return {**config}
 
 
 def _local_model_path(config: dict) -> Path:
@@ -580,6 +458,7 @@ def _gguf_dependency_status() -> dict:
     try:
         import llama_cpp
         from llama_cpp.llama_chat_format import Qwen35ChatHandler  # noqa: F401
+        from llama_cpp.llama_multimodal import GenericMTMDChatHandler  # noqa: F401
         status["available"] = True
         status["version"] = str(getattr(llama_cpp, "__version__", "unknown"))
         return status
@@ -735,6 +614,119 @@ def _local_generate_impl(config: dict, payload: dict) -> str:
             pass
 
 
+_GGUF_CTX_LADDER = (
+    # (n_ctx, type_k, type_v) — type 8 = GGML_TYPE_Q8_0, 0 = llama.cpp 默认 (F16)
+    (16384, 8, 8),
+    (8192, 8, 8),
+    (8192, 0, 0),
+    (4096, 8, 8),
+)
+# 实测需要的显存（MiB，键 = (n_ctx, type_k)）：31B/Q4_K_M 权重+compute buffer ≈ 19.5 GB，
+# 16k+Q8_0 KV ≈ 1.05 GB。2026-10-17 在 22 GB 卡上实测成功峰值：起点 844 → 22,108 MiB，
+# 即净占 21,264 MB，这里取 21,400 留一点余量；其余档按 KV 尺寸递减。
+_GGUF_NEED_MB = {
+    (16384, 8): 21400,
+    (8192, 8): 20900,
+    (8192, 0): 21100,
+    (4096, 8): 20600,
+}
+
+
+def _gguf_vram_free_mb():
+    try:
+        import torch
+        if torch.cuda.is_available():
+            free_b, _total_b = torch.cuda.mem_get_info()
+            return free_b // (1024 ** 2)
+    except Exception:
+        pass
+    return None
+
+
+def _gguf_vram_report() -> str:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            free_b, total_b = torch.cuda.mem_get_info()
+            return f"当前显存剩余 {free_b / 1024 ** 3:.1f} / {total_b / 1024 ** 3:.1f} GB"
+    except Exception:
+        pass
+    return ""
+
+
+def _gguf_release_vram(need_mb: int) -> int:
+    """显存不够时先让 ComfyUI 卸掉它自己的模型（视频节点和 gemma 同图时，占用方就是 ComfyUI），
+    再清 CUDA 缓存。返回释放后重新量到的剩余显存（测不到返回 -1）。"""
+    free = _gguf_vram_free_mb()
+    if free is None:
+        return -1
+    if free >= need_mb:
+        return free
+    try:
+        import comfy.model_management as mm
+        mm.free_memory(need_mb * 1024 * 1024, mm.get_torch_device())
+    except Exception as error:
+        print(f"[GoohaiGGUF] free_memory 调用失败: {error}", flush=True)
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+    after = _gguf_vram_free_mb()
+    if after is not None:
+        print(f"[GoohaiGGUF] 释放显存以加载本地 GGUF: {free} → {after} MB (需要 {need_mb})", flush=True)
+    return -1 if after is None else after
+
+
+def _create_gguf_llama(Llama, model_path, handler):
+    """按 n_ctx / KV 量化阶梯建 context。
+
+    llama.cpp 在 KV 分配失败时只让 llama_init_from_model 返回 NULL，
+    llama-cpp-python 抛的却是「llama_context_params 与 llama.cpp 版本不同步」——
+    真正的原因几乎总是显存不够（31B 权重 ~18.7 GB，16k 上下文还要 ~1 GB KV）。
+    每一档都先释放显存（ComfyUI 自己的模型最可能是占用方）再重新量，量到够才加载；
+    够不上就跳下一档，全档失败才报错，并把原因写成可执行的中文提示。
+    """
+    last_error = None
+    for n_ctx, type_k, type_v in _GGUF_CTX_LADDER:
+        need = _GGUF_NEED_MB.get((n_ctx, type_k), 21400)
+        free = _gguf_release_vram(need)          # 先腾显存，再量
+        if free >= 0 and free < need:
+            last_error = last_error or RuntimeError(
+                f"显存不足：n_ctx={n_ctx} 需要约 {need} MB，释放后仅剩 {free} MB")
+            continue
+        kwargs = {
+            "model_path": str(model_path), "chat_handler": handler,
+            "n_gpu_layers": -1, "n_ctx": n_ctx, "verbose": False,
+        }
+        if type_k:
+            kwargs.update(type_k=type_k, type_v=type_v)
+        try:
+            print(f"[GoohaiGGUF] 加载本地 GGUF: n_ctx={n_ctx} kv={'q8_0' if type_k else 'f16'} "
+                  f"剩余显存={free} MB", flush=True)
+            return Llama(**kwargs)
+        except (RuntimeError, ValueError) as error:
+            last_error = error
+            print(f"[GoohaiGGUF] n_ctx={n_ctx} 建 context 失败: {error}", flush=True)
+            gc.collect()
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+    raise RuntimeError(
+        "本地 GGUF 模型创建上下文失败：几乎都是显存不足（31B/Q4_K_M 权重约 18.7 GB，"
+        f"16k 上下文还要约 1 GB KV）。{_gguf_vram_report()}。"
+        "占用方通常就是 ComfyUI 自己（同一张图里的视频/图像大模型），已尝试让 ComfyUI 卸载后"
+        "再按 n_ctx 阶梯 16384→4096 重试，仍然不够。处理办法：改用更小量化/更短上下文，"
+        "先停掉工作流里的大模型，或 `ollama stop <模型>` 清掉 Ollama 常驻模型。"
+        f"最后一次原始错误：{last_error}"
+    )
+
+
 def _gguf_generate(config: dict, payload: dict) -> str:
     global _GGUF_MODEL, _GGUF_HANDLER, _GGUF_CONFIG
     dependency = _gguf_dependency_status()
@@ -751,27 +743,24 @@ def _gguf_generate(config: dict, payload: dict) -> str:
     model_path = Path(model["path"])
     mmproj_path = _selected_mmproj(config, model)
     handler_name = _gguf_handler_name(model_path)
-    if handler_name not in {"qwen35", "qwen3vl"}:
-        raise ValueError("当前GGUF视觉模型类型暂不支持")
+    if handler_name not in _GGUF_HANDLERS:
+        raise ValueError(f"当前GGUF视觉模型类型暂不支持: {model_path.name}")
     cancel_event = payload.get("_cancel_event")
     target_config = (str(model_path), str(mmproj_path), handler_name)
     try:
         from llama_cpp import Llama
-        from llama_cpp.llama_chat_format import Qwen35ChatHandler, Qwen3VLChatHandler
+        import llama_cpp.llama_chat_format as llama_chat_format
         with _GGUF_LOCK:
             if _GGUF_MODEL is None or _GGUF_CONFIG != target_config:
                 _unload_gguf_model()
-                handler_cls = Qwen35ChatHandler if handler_name == "qwen35" else Qwen3VLChatHandler
-                kwargs = {"clip_model_path": str(mmproj_path), "verbose": False}
-                if handler_name == "qwen35":
-                    kwargs["enable_thinking"] = False
+                handler_class, projector_argument, handler_options = _GGUF_HANDLERS[handler_name]
+                kwargs = {projector_argument: str(mmproj_path), "verbose": False, **handler_options}
+                if isinstance(handler_class, str):
+                    handler_cls = getattr(llama_chat_format, handler_class)
+                    _GGUF_HANDLER = handler_cls(**kwargs)
                 else:
-                    kwargs["force_reasoning"] = False
-                _GGUF_HANDLER = handler_cls(**kwargs)
-                _GGUF_MODEL = Llama(
-                    model_path=str(model_path), chat_handler=_GGUF_HANDLER,
-                    n_gpu_layers=-1, n_ctx=16384, verbose=False,
-                )
+                    _GGUF_HANDLER = handler_class(**kwargs)
+                _GGUF_MODEL = _create_gguf_llama(Llama, model_path, _GGUF_HANDLER)
                 _GGUF_CONFIG = target_config
         user_prompt = str(payload.get("prompt") or "")
         media = payload.get("media") if isinstance(payload.get("media"), list) else []
@@ -799,22 +788,12 @@ def _gguf_generate(config: dict, payload: dict) -> str:
             )
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("提示词优化已取消")
-        return str(result["choices"][0]["message"]["content"] or "").removeprefix(": ").strip()
+        answer = str(result["choices"][0]["message"]["content"] or "").removeprefix(": ").strip()
+        if handler_name == "muse_glimmer":
+            answer = _clean_muse_glimmer_output(answer)
+        return answer
     finally:
         _unload_gguf_model()
-
-
-def _endpoint(config: dict) -> str:
-    base = config["api_url"].rstrip("/")
-    if config["protocol"] == "gemini":
-        if re.search(r":generateContent(?:\?|$)", base):
-            return base
-        return f"{base}/models/{urllib.parse.quote(config['model'], safe='-_.')}:generateContent"
-    if config["protocol"] == "responses":
-        return base if base.endswith("/responses") else f"{base}/responses"
-    if base.endswith("/chat/completions"):
-        return base
-    return f"{base}/chat/completions"
 
 
 def _system_prompt(
@@ -1065,22 +1044,6 @@ def _system_prompt(
     )
 
 
-def _user_parts(prompt: str, media: list[dict], read_media: bool) -> list[dict]:
-    parts = [{"type": "text", "text": "User prompt:\n" + prompt}]
-    for item in media:
-        label = str(item.get("label") or "")
-        kind = str(item.get("kind") or "")
-        if kind == "audio":
-            parts.append({"type": "text", "text": f"{label} is an uploaded audio reference (content not transmitted)."})
-        elif read_media:
-            for index, data_url in enumerate(item.get("images") or []):
-                parts.append({"type": "text", "text": f"{label} visual {index + 1}."})
-                parts.append({"type": "image_url", "image_url": {"url": data_url, "detail": "low"}})
-        else:
-            parts.append({"type": "text", "text": f"{label} is an uploaded {kind} reference."})
-    return parts
-
-
 def _strip_filenames(text: str) -> str:
     return re.sub(
         r"(?<![\w/\\])[\w .()\-\u4e00-\u9fff]+\.(?:png|jpe?g|webp|bmp|gif|mp4|mov|webm|mkv|avi|mp3|wav|flac|m4a|ogg|aac)(?!\w)",
@@ -1249,314 +1212,17 @@ def _ensure_fl2va_picture_labels(text: str, task: str, duration: float, output_l
     return f"{alignment}\n\n{text}".strip()
 
 
-def _extract_openai(data: dict) -> str:
-    try:
-        choice = data["choices"][0]
-        message = choice["message"]
-        content = message.get("content")
-        if isinstance(content, list):
-            text = "".join(
-                str((item.get("text") or {}).get("value") if isinstance(item.get("text"), dict) else item.get("text") or "")
-                for item in content if isinstance(item, dict)
-            ).strip()
-        else:
-            text = str(content or "").strip()
-        if text:
-            return text
-        finish_reason = str(choice.get("finish_reason") or "unknown")
-        reasoning = str(message.get("reasoning_content") or "").strip()
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
-        reasoning_tokens = details.get("reasoning_tokens")
-        if reasoning or reasoning_tokens:
-            raise RuntimeError(
-                "API 请求已完成，但模型仅返回了推理内容，没有最终提示词"
-                f"（finish_reason={finish_reason}, reasoning_tokens={reasoning_tokens or 'unknown'}）。"
-                "请关闭模型思考模式或提高输出 token 上限。"
-            )
-        raise RuntimeError(f"API 请求成功但返回内容为空（finish_reason={finish_reason}）")
-    except (KeyError, IndexError, TypeError):
-        raise RuntimeError("The API returned no optimized prompt")
-
-
-def _extract_openai_responses(data: dict) -> str:
-    direct = data.get("output_text")
-    if isinstance(direct, str) and direct.strip():
-        return direct.strip()
-    texts = []
-    for output in data.get("output") or []:
-        if not isinstance(output, dict):
-            continue
-        for content in output.get("content") or []:
-            if not isinstance(content, dict) or content.get("type") not in {"output_text", "text"}:
-                continue
-            value = content.get("text")
-            if isinstance(value, dict):
-                value = value.get("value")
-            if value:
-                texts.append(str(value))
-    if texts:
-        return "".join(texts).strip()
-    raise RuntimeError("OpenAI Responses returned no optimized prompt")
-
-
-def _request_parts(config: dict, payload: dict):
-    task = str(payload.get("task") or "T2VA")
-    duration = float(payload.get("duration") or 5)
-    media = payload.get("media") if isinstance(payload.get("media"), list) else []
-    labels = [str(item.get("label")) for item in media if item.get("label")]
-    user_prompt = str(payload.get("prompt") or "")
-    context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
-    system = _system_prompt(
-        task,
-        duration,
-        labels,
-        str(config.get("output_language") or "English"),
-        context,
-        user_prompt,
-    )
-    parts = _user_parts(user_prompt, media, bool(config.get("read_media")))
-    max_tokens = max(512, min(8192, int(config.get("max_tokens") or 4096)))
-    headers = {"Content-Type": "application/json"}
-    if config["protocol"] == "gemini":
-        gemini_parts = []
-        for part in parts:
-            if part["type"] == "text":
-                gemini_parts.append({"text": part["text"]})
-            else:
-                url = part["image_url"]["url"]
-                header, encoded = url.split(",", 1)
-                mime = header.split(";")[0].split(":", 1)[1]
-                gemini_parts.append({"inline_data": {"mime_type": mime, "data": encoded}})
-        body = {
-            "system_instruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": gemini_parts}],
-            "generationConfig": {"temperature": 0.35, "maxOutputTokens": max_tokens},
-        }
-        url = _endpoint(config)
-        separator = "&" if "?" in url else "?"
-        url += separator + "key=" + urllib.parse.quote(config["api_key"])
-    elif config["protocol"] == "responses":
-        response_parts = []
-        for part in parts:
-            if part["type"] == "text":
-                response_parts.append({"type": "input_text", "text": part["text"]})
-            else:
-                response_parts.append({
-                    "type": "input_image",
-                    "image_url": part["image_url"]["url"],
-                    "detail": part["image_url"].get("detail", "low"),
-                })
-        body = {
-            "model": config["model"],
-            "instructions": system,
-            "input": [{"role": "user", "content": response_parts}],
-            "temperature": 0.35,
-            "max_output_tokens": max_tokens,
-        }
-        headers["Authorization"] = f"Bearer {config['api_key']}"
-        url = _endpoint(config)
-    else:
-        body = {
-            "model": config["model"],
-            "temperature": 0.35,
-            "max_tokens": max_tokens,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": parts},
-            ],
-        }
-        # SiliconFlow reasoning models may consume the whole output budget in
-        # reasoning_content and return an empty final content while still
-        # charging for a successful request. Prompt optimization needs the
-        # final answer only, so explicitly disable thinking on this compatible
-        # endpoint. Unsupported models ignore or accept this documented field.
-        api_host = urllib.parse.urlparse(str(config.get("api_url") or "")).hostname or ""
-        model_name = str(config.get("model") or "").lower()
-        siliconflow_thinking_model = any(marker in model_name for marker in (
-            "qwen3", "deepseek", "glm-4.5", "glm-4.6", "glm-4.7", "glm-5", "hunyuan-a13b",
-        ))
-        if api_host.lower() == "api.siliconflow.cn" and siliconflow_thinking_model:
-            body["enable_thinking"] = False
-        headers["Authorization"] = f"Bearer {config['api_key']}"
-        url = _endpoint(config)
-    return url, headers, body
-
-
-async def _request_runninghub(config: dict, payload: dict) -> str:
-    api_key = str(config.get("api_key") or "")
-    provider = str(config.get("provider") or "runninghub").lower()
-    overseas = provider == "runninghub_overseas"
-    app_nodes = RUNNINGHUB_APP_NODES["runninghub_overseas" if overseas else "runninghub"]
-    rh_base = "https://www.runninghub.ai" if overseas else "https://www.runninghub.cn"
-    rh_api_base = f"{rh_base}/openapi/v2"
-    rh_app_id = RUNNINGHUB_OVERSEAS_APP_ID if overseas else RUNNINGHUB_APP_ID
-    rh_host = "https://www.runninghub.ai" if overseas else "https://www.runninghub.cn"
-    model_cache = _RUNNINGHUB_OVERSEAS_MODELS_CACHE if overseas else _RUNNINGHUB_MODELS_CACHE
-    request_id = str(payload.get("request_id") or "")
-    media = payload.get("media") if isinstance(payload.get("media"), list) else []
-    task = str(payload.get("task") or "T2VA")
-    duration = float(payload.get("duration") or 5)
-    labels = [str(item.get("label")) for item in media if item.get("label")]
-    system_prompt = _system_prompt(
-        task, duration, labels, str(config.get("output_language") or "English"),
-        payload.get("context") if isinstance(payload.get("context"), dict) else {},
-        str(payload.get("prompt") or ""),
-    )
-    mapping_notes = []
-    video_node = str(app_nodes["video"])
-    image_nodes = tuple(str(node_id) for node_id in app_nodes["images"])
-    node_values = {video_node: "None", **{node_id: "None" for node_id in image_nodes}}
-    timeout = aiohttp.ClientTimeout(total=200)
-    temp_dir = Path(tempfile.mkdtemp(prefix="gh_h3_rh_"))
-    task_id = ""
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            image_index = 0
-            video_uploaded = False
-            for item in media:
-                kind = str(item.get("kind") or "")
-                label = str(item.get("label") or "")
-                if kind == "image":
-                    images = item.get("images") or []
-                    if image_index < len(image_nodes) and images:
-                        node_id = image_nodes[image_index]
-                        node_values[node_id] = await _runninghub_upload(
-                            session, api_key, data_url=images[0], filename=f"reference_{image_index + 1}.jpg", api_base=rh_api_base
-                        )
-                        mapping_notes.append(f"{label} corresponds to uploaded image {image_index + 1}.")
-                        image_index += 1
-                    else:
-                        mapping_notes.append(f"{label} exists as an image reference label, but its visual file was not transmitted.")
-                elif kind == "video" and not item.get("labelOnly"):
-                    if not video_uploaded and item.get("source_name"):
-                        processed = temp_dir / "reference_1fps.mp4"
-                        await _runninghub_video(str(item["source_name"]), duration, processed)
-                        node_values[video_node] = await _runninghub_upload(session, api_key, path=processed, api_base=rh_api_base)
-                        mapping_notes.append(f"{label} corresponds to the uploaded 1 FPS reference video.")
-                        video_uploaded = True
-                    else:
-                        mapping_notes.append(f"{label} exists as a video reference label, but its visual file was not transmitted.")
-                elif kind == "audio":
-                    mapping_notes.append(f"{label} is an audio reference label; audio data is not separately transmitted.")
-
-            user_prompt = "User prompt:\n" + str(payload.get("prompt") or "")
-            if mapping_notes:
-                user_prompt += "\n\nReference mapping:\n" + "\n".join(mapping_notes)
-            node_info = [
-                {"nodeId": video_node, "fieldName": "file", "fieldValue": node_values[video_node]},
-                *[
-                    {"nodeId": node_id, "fieldName": "image", "fieldValue": node_values[node_id]}
-                    for node_id in image_nodes
-                ],
-                {"nodeId": str(app_nodes["model"]), "fieldName": "model", "fieldValue": str(config.get("model") or model_cache[0])},
-                {"nodeId": str(app_nodes["system_prompt"]), "fieldName": "Text", "fieldValue": system_prompt},
-                {"nodeId": str(app_nodes["user_prompt"]), "fieldName": "Text", "fieldValue": user_prompt},
-                {"nodeId": str(app_nodes["max_tokens"]), "fieldName": "value", "fieldValue": str(int(config.get("max_tokens") or 4096))},
-            ]
-            async with session.post(
-                f"{rh_api_base}/run/ai-app/{rh_app_id}",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"nodeInfoList": node_info, "instanceType": "default", "usePersonalQueue": False},
-            ) as response:
-                body = await response.text()
-                if response.status >= 400:
-                    raise RuntimeError(f"RunningHub 应用启动失败 ({response.status}): {body[:1000]}")
-                started = json.loads(body)
-            if started.get("code") not in (0, "0", None):
-                raise RuntimeError(f"RunningHub 应用启动失败: {started.get('msg') or started}")
-            start_data = started.get("data") if isinstance(started.get("data"), dict) else started
-            task_id = str(start_data.get("taskId") or "")
-            if not task_id:
-                edition = "海外版" if overseas else "国内版"
-                error_code = str(start_data.get("errorCode") or started.get("errorCode") or "").strip()
-                error_message = str(start_data.get("errorMessage") or started.get("errorMessage") or "").strip()
-                if error_code or error_message:
-                    details = ": ".join(part for part in (error_code, error_message) if part)
-                    raise RuntimeError(f"RunningHub {edition}应用启动失败：{details}")
-                raise RuntimeError(
-                    f"RunningHub {edition}应用启动响应缺少 taskId；请确认使用的是{edition}专用 API Key。"
-                    f"服务端响应: {body[:800]}"
-                )
-            if request_id:
-                _ACTIVE_RH_TASKS[request_id] = (api_key, task_id, rh_host)
-
-            while True:
-                cancel_event = payload.get("_cancel_event")
-                if cancel_event is not None and cancel_event.is_set():
-                    await _runninghub_cancel(api_key, task_id, rh_host)
-                    raise asyncio.CancelledError
-                await asyncio.sleep(2)
-                async with session.post(
-                    f"{rh_api_base}/query",
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json={"taskId": task_id},
-                ) as response:
-                    body = await response.text()
-                    if response.status >= 400:
-                        raise RuntimeError(f"RunningHub 任务查询失败 ({response.status}): {body[:1000]}")
-                    queried = json.loads(body)
-                if queried.get("code") not in (0, "0", None):
-                    raise RuntimeError(f"RunningHub 任务查询失败: {queried.get('msg') or queried}")
-                query_data = queried.get("data") if isinstance(queried.get("data"), dict) else queried
-                status = str(query_data.get("status") or query_data.get("taskStatus") or "").upper()
-                if status == "SUCCESS":
-                    return await _runninghub_result_text(session, query_data.get("results") or [])
-                if status in {"FAILED", "CANCELLED", "CANCELED"}:
-                    message = query_data.get("errorMessage") or query_data.get("failedReason") or status
-                    raise RuntimeError(f"RunningHub 提示词优化失败: {message}")
-    except asyncio.CancelledError:
-        active = _ACTIVE_RH_TASKS.get(request_id)
-        if active:
-            await _runninghub_cancel(*active)
-        elif task_id:
-            await _runninghub_cancel(api_key, task_id, rh_host)
-        raise
-    except asyncio.TimeoutError as error:
-        if task_id:
-            await _runninghub_cancel(api_key, task_id, rh_host)
-        raise RuntimeError("RunningHub 提示词优化超过200秒，云端任务已取消") from error
-    finally:
-        if request_id:
-            _ACTIVE_RH_TASKS.pop(request_id, None)
-        shutil.rmtree(temp_dir, ignore_errors=True)
-
-
 async def _request_async(config: dict, payload: dict) -> str:
-    if config.get("mode") == "local":
-        model_path = _local_model_path(config)
-        if model_path.suffix.lower() != ".gguf" and _local_missing_dependencies():
-            raise RuntimeError("本地视觉模型依赖缺失: " + ", ".join(_local_missing_dependencies()))
-        try:
-            return await asyncio.wait_for(asyncio.to_thread(_local_generate, config, payload), timeout=200)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
-            cancel_event = payload.get("_cancel_event")
-            if cancel_event:
-                cancel_event.set()
-            raise
-    if config.get("provider") == "runninghub" or config.get("protocol") == "runninghub":
-        return await _request_runninghub(config, payload)
-    url, headers, body = _request_parts(config, payload)
+    model_path = _local_model_path(config)
+    if model_path.suffix.lower() != ".gguf" and _local_missing_dependencies():
+        raise RuntimeError("本地视觉模型依赖缺失: " + ", ".join(_local_missing_dependencies()))
     try:
-        timeout = aiohttp.ClientTimeout(total=200)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, headers=headers, json=body) as response:
-                text = await response.text()
-                if response.status >= 400:
-                    raise RuntimeError(f"API request failed ({response.status}): {text[:1000]}")
-                data = json.loads(text)
-    except asyncio.CancelledError:
+        return await asyncio.wait_for(asyncio.to_thread(_local_generate, config, payload), timeout=200)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        cancel_event = payload.get("_cancel_event")
+        if cancel_event:
+            cancel_event.set()
         raise
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
-        raise RuntimeError(f"API request failed: {error}") from error
-    if config["protocol"] == "gemini":
-        try:
-            return "".join(part.get("text", "") for part in data["candidates"][0]["content"]["parts"]).strip()
-        except (KeyError, IndexError, TypeError):
-            raise RuntimeError("Gemini returned no optimized prompt")
-    if config["protocol"] == "responses":
-        return _extract_openai_responses(data)
-    return _extract_openai(data)
 
 
 async def get_prompt_optimizer_config(_request):
@@ -1583,28 +1249,6 @@ async def list_prompt_optimizer_models(_request):
     })
 
 
-async def refresh_runninghub_models(_request):
-    try:
-        provider = str(_request.query.get("provider") or "runninghub").lower()
-        if provider not in {"runninghub", "runninghub_overseas"}:
-            provider = "runninghub"
-        models = await _refresh_runninghub_models(provider)
-        return web.json_response({
-            "provider": provider,
-            "runninghub_models": list(models) if provider == "runninghub" else list(_RUNNINGHUB_MODELS_CACHE),
-            "runninghub_overseas_models": list(models) if provider == "runninghub_overseas" else list(_RUNNINGHUB_OVERSEAS_MODELS_CACHE),
-        })
-    except Exception as error:
-        if str(_request.query.get("provider") or "").lower() == "runninghub_overseas":
-            return web.json_response({
-                "provider": "runninghub_overseas",
-                "runninghub_models": list(_RUNNINGHUB_MODELS_CACHE),
-                "runninghub_overseas_models": list(_RUNNINGHUB_OVERSEAS_MODELS_CACHE),
-                "warning": f"RunningHub 海外版模型页暂时无法公开读取，继续使用内置列表: {error}",
-            })
-        return web.json_response({"error": str(error)}, status=502)
-
-
 async def save_prompt_optimizer_config(request):
     return web.json_response(_public_config(_normalize_config(await request.json())))
 
@@ -1612,14 +1256,11 @@ async def save_prompt_optimizer_config(request):
 def _prepare_prompt_optimization(payload: dict) -> tuple[dict, threading.Event]:
     node_config = payload.get("config") if isinstance(payload.get("config"), dict) else {}
     config = _normalize_config(node_config)
-    if config.get("mode") == "local":
-        model_path = _local_model_path(config)
-        if model_path.suffix.lower() == ".gguf":
-            _selected_mmproj(config, _selected_local_model(config))
-        elif _local_missing_dependencies():
-            raise RuntimeError("本地视觉模型依赖缺失: " + ", ".join(_local_missing_dependencies()))
-    elif not config.get("api_url") or not config.get("model") or not config.get("api_key"):
-        raise ValueError("请先配置提示词优化 API")
+    model_path = _local_model_path(config)
+    if model_path.suffix.lower() == ".gguf":
+        _selected_mmproj(config, _selected_local_model(config))
+    elif _local_missing_dependencies():
+        raise RuntimeError("本地视觉模型依赖缺失: " + ", ".join(_local_missing_dependencies()))
     cancel_event = threading.Event()
     payload["_cancel_event"] = cancel_event
     return config, cancel_event
@@ -1628,7 +1269,7 @@ def _prepare_prompt_optimization(payload: dict) -> tuple[dict, threading.Event]:
 async def _run_prompt_optimization(config: dict, payload: dict) -> str:
     result = await _request_async(config, payload)
     if not result:
-        raise RuntimeError("API 返回了空提示词")
+        raise RuntimeError("本地模型返回了空提示词")
     formatted = _format_prompt_sections(_strip_filenames(result))
     formatted = _ensure_fl2va_picture_labels(
         formatted,
@@ -1725,13 +1366,7 @@ async def cancel_prompt_optimization(request):
         task.cancel()
     if async_job is not None and async_job is not task:
         async_job.cancel()
-    runninghub_task = _ACTIVE_RH_TASKS.pop(request_id, None)
-    if runninghub_task is not None:
-        try:
-            await _runninghub_cancel(*runninghub_task)
-        except Exception:
-            pass
-    return web.json_response({"cancelled": task is not None or async_job is not None or cancel_event is not None or runninghub_task is not None})
+    return web.json_response({"cancelled": task is not None or async_job is not None or cancel_event is not None})
 
 
 def register_prompt_optimizer_routes() -> bool:
@@ -1744,7 +1379,6 @@ def register_prompt_optimizer_routes() -> bool:
     routes = instance.routes
     routes.get("/goohai/minimax-h3/prompt-optimizer/config")(get_prompt_optimizer_config)
     routes.get("/goohai/minimax-h3/prompt-optimizer/models")(list_prompt_optimizer_models)
-    routes.get("/goohai/minimax-h3/prompt-optimizer/runninghub-models")(refresh_runninghub_models)
     routes.post("/goohai/minimax-h3/prompt-optimizer/config")(save_prompt_optimizer_config)
     routes.post("/goohai/minimax-h3/prompt-optimizer/optimize")(optimize_prompt)
     routes.post("/goohai/minimax-h3/prompt-optimizer/start")(start_prompt_optimization)
