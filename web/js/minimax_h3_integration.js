@@ -1,3 +1,5 @@
+#只保留本地模型调用，精简云端模型API调用
+
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 
